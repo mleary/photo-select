@@ -1,0 +1,5 @@
+# No required dependencies: photo-select uses the Python 3 standard library.
+# On macOS, previews are made with the built-in `sips` tool.
+#
+# Optional, for previews on Linux/Windows (uncomment to install):
+# Pillow>=10

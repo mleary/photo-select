@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>photo-select</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root {
+    --bg:#000; --bar:#141414ee; --line:#2a2a2a; --text:#eee; --dim:#9a9a9a;
+    --keep:#2fbf71; --maybe:#f0a92e; --accent:#4a8cff;
+  }
+  * { box-sizing:border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text); overflow:hidden;
+    font:15px/1.4 -apple-system, BlinkMacSystemFont, "Inter", system-ui, sans-serif; }
+  button, select { background:#222; color:var(--text); border:1px solid var(--line); border-radius:7px;
+    padding:6px 12px; font:inherit; cursor:pointer; }
+  button:hover, select:hover { border-color:#555; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+
+  /* top bar: auto-hides so the TV shows only the photo */
+  #bar { position:fixed; top:0; left:0; right:0; z-index:10; display:flex; gap:10px; align-items:center;
+    padding:10px 16px; background:var(--bar); border-bottom:1px solid var(--line); transition:opacity .3s; }
+  #bar.hidden { opacity:0; pointer-events:none; }
+  #bar .spacer { flex:1; }
+  #filterLabel { color:var(--dim); }
+
+  /* single photo */
+  #single { position:fixed; inset:0 0 44px 0; display:flex; align-items:center; justify-content:center; }
+  #single img { max-width:100%; max-height:100%; object-fit:contain; }
+  #tag { position:fixed; bottom:62px; left:28px; z-index:5; padding:8px 22px; border-radius:999px;
+    font-size:34px; font-weight:800; letter-spacing:2px; display:none; box-shadow:0 2px 16px #000a; }
+  #tag.keep { display:block; background:var(--keep); color:#04140b; }
+  #tag.maybe { display:block; background:var(--maybe); color:#1d1200; }
+  #wasMaybe { position:fixed; bottom:70px; right:30px; z-index:5; color:var(--maybe); font-size:18px; display:none;
+    text-shadow:0 1px 4px #000; }
+
+  /* status line, always visible, small */
+  #status { position:fixed; left:0; right:0; bottom:0; height:44px; display:flex; align-items:center;
+    justify-content:center; gap:22px; color:var(--dim); font-size:17px; font-variant-numeric:tabular-nums;
+    background:#000; }
+  #status b { color:var(--text); font-weight:600; }
+  #status .k { color:var(--keep); } #status .m { color:var(--maybe); }
+  #banner { position:fixed; left:50%; top:70px; transform:translateX(-50%); z-index:6; background:#3a2a00;
+    color:#ffd58a; padding:6px 14px; border-radius:8px; font-size:14px; display:none; }
+
+  /* grid */
+  #grid { position:fixed; inset:0 0 44px 0; overflow:auto; padding:70px 16px 16px; display:none;
+    grid-template-columns:repeat(auto-fill, minmax(220px, 1fr)); gap:10px; align-content:start; }
+  .cell { position:relative; height:0; padding-bottom:66.67%; background:#111; border-radius:6px; overflow:hidden; cursor:pointer;
+    border:3px solid transparent; }
+  .cell.cur { border-color:#fff; }
+  .cell img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; display:block; }
+  .cell .t { position:absolute; left:6px; top:6px; padding:1px 8px; border-radius:999px; font-size:12px; font-weight:700; }
+  .cell .t.keep { background:var(--keep); color:#04140b; }
+  .cell .t.maybe { background:var(--maybe); color:#1d1200; }
+  .cell .dot { position:absolute; right:8px; top:8px; width:10px; height:10px; border-radius:50%; background:var(--maybe); }
+
+  #folderCard { position:fixed; left:50%; top:45%; transform:translate(-50%,-50%); z-index:7; pointer-events:none;
+    background:#000c; padding:18px 36px; border-radius:14px; font-size:40px; font-weight:700; text-align:center;
+    opacity:0; transition:opacity .4s; }
+  #folderCard.show { opacity:1; transition:none; }
+  #folderCard small { display:block; font-size:18px; font-weight:400; color:var(--dim); margin-top:4px; }
+  .ghead { grid-column:1/-1; font-size:18px; font-weight:700; padding:14px 2px 2px; color:var(--text); }
+  .ghead span { color:var(--dim); font-weight:400; font-size:15px; margin-left:8px; }
+  #status .folder { color:var(--text); font-weight:600; }
+  #empty { position:fixed; inset:0; display:none; align-items:center; justify-content:center; color:var(--dim); font-size:22px; }
+
+  /* dialogs */
+  .overlay { position:fixed; inset:0; z-index:20; background:#000c; display:none; align-items:center; justify-content:center; }
+  .overlay.open { display:flex; }
+  .dialog { background:#181818; border:1px solid var(--line); border-radius:12px; padding:22px 26px; max-width:520px; }
+  .dialog h2 { margin:0 0 10px; font-size:20px; }
+  .dialog p { color:var(--dim); margin:0 0 16px; }
+  .dialog .row { display:flex; gap:8px; justify-content:flex-end; flex-wrap:wrap; }
+  #help table { border-collapse:collapse; font-size:16px; }
+  #help td { padding:4px 14px 4px 0; }
+  kbd { background:#262626; border:1px solid var(--line); border-radius:5px; padding:1px 7px; font:13px ui-monospace, Menlo, monospace; }
+  #toast { position:fixed; left:50%; top:70px; transform:translateX(-50%); z-index:30; background:#000e; border:1px solid var(--line);
+    padding:10px 16px; border-radius:9px; display:none; font-size:16px; }
+</style>
+</head>
+<body>
+<div id="bar">
+  <select id="roundSel" title="Which round to view"></select>
+  <select id="folderSel" title="Folder ( [ and ] to switch )"></select>
+  <select id="filterSel" title="Show (f)"></select>
+  <select id="viewSel" title="View (g)">
+    <option value="single">View: Single photo</option>
+    <option value="grid">View: Grid</option>
+  </select>
+  <span class="spacer"></span>
+  <button id="nextBtn">Start next round</button>
+  <button id="exportBtn" class="primary">Export…</button>
+  <button id="helpBtn" title="?">?</button>
+</div>
+
+<div id="single"><img id="photo" alt=""></div>
+<div id="tag"></div>
+<div id="wasMaybe">● was maybe</div>
+<div id="grid"></div>
+<div id="empty"></div>
+<div id="banner"></div>
+<div id="folderCard"></div>
+<div id="status"></div>
+
+<div class="overlay" id="confirmBox"><div class="dialog">
+  <h2 id="cTitle"></h2><p id="cBody"></p><div class="row" id="cButtons"></div>
+</div></div>
+
+<div class="overlay" id="help"><div class="dialog">
+  <h2>Keys</h2>
+  <table>
+    <tr><td><kbd>→</kbd> <kbd>space</kbd></td><td>next photo</td></tr>
+    <tr><td><kbd>←</kbd></td><td>previous photo</td></tr>
+    <tr><td><kbd>k</kbd> or <kbd>↑</kbd></td><td>Keep (again to clear)</td></tr>
+    <tr><td><kbd>m</kbd> or <kbd>↓</kbd></td><td>Maybe (again to clear)</td></tr>
+    <tr><td><kbd>g</kbd></td><td>grid ↔ single photo</td></tr>
+    <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>previous / next folder</td></tr>
+    <tr><td><kbd>f</kbd></td><td>show: all → marked → keep → maybe</td></tr>
+    <tr><td><kbd>Home</kbd> <kbd>End</kbd></td><td>first / last</td></tr>
+    <tr><td><kbd>?</kbd> <kbd>esc</kbd></td><td>this help / close</td></tr>
+  </table>
+  <p style="margin-top:14px">No mark = skip. A new round shows the previous round's Keeps and Maybes, unmarked.
+    Tip: Ctrl+Cmd+F for full screen.</p>
+  <div class="row"><button onclick="closeOverlays()">Close</button></div>
+</div></div>
+<div id="toast"></div>
+
+<script>
+const FILTERS = [
+  { key:"all", label:"All", test:() => true },
+  { key:"marked", label:"Marked", test:m => !!m },
+  { key:"keep", label:"Keep", test:m => m === "keep" },
+  { key:"maybe", label:"Maybe", test:m => m === "maybe" },
+];
+const S = { photos:[], rounds:[], round:0, marks:new Map(), list:[], idx:0, view:"single", filter:0, photosDir:"",
+  folders:[], folder:"", lastFolder:null };
+const inFolder = (id, f) => !f || S.photos[id].folder === f || S.photos[id].folder.startsWith(f + "/");
+const folderLabel = f => f ? f.split("/").join(" / ") : "";
+const $ = id => document.getElementById(id);
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} :
+    { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(body) });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Request failed");
+  return data;
+}
+
+function applyState(st, round) {
+  S.photos = st.photos; S.rounds = st.rounds; S.photosDir = st.photosDir;
+  buildFolders();
+  S.round = round ?? S.rounds.length - 1;
+  loadRound(true);
+}
+
+// every folder (and parent folder) that holds photos, in scan order
+function buildFolders() {
+  const seen = new Set(); S.folders = [];
+  S.photos.forEach(p => {
+    const parts = p.folder ? p.folder.split("/") : [];
+    parts.forEach((name, i) => {
+      const path = parts.slice(0, i + 1).join("/");
+      if (!seen.has(path)) { seen.add(path); S.folders.push({ path, name, depth:i }); }
+    });
+  });
+  if (S.folder && !seen.has(S.folder)) S.folder = "";
+}
+
+function renderFolderSel() {
+  const pool = S.rounds[S.round].pool;
+  const count = f => pool.filter(id => inFolder(id, f));
+  const label = (f, name, depth) => {
+    const ids = count(f), k = ids.filter(id => S.marks.get(id) === "keep").length,
+          m = ids.filter(id => S.marks.get(id) === "maybe").length;
+    return `${"\u00a0\u00a0\u00a0".repeat(depth)}${name} · ${ids.length}` + (k || m ? ` (${k} keep, ${m} maybe)` : "");
+  };
+  $("folderSel").style.display = S.folders.length ? "" : "none";
+  $("folderSel").innerHTML = `<option value="">${label("", "All folders", 0)}</option>` +
+    S.folders.map(f => `<option value="${f.path.replace(/"/g, "&quot;")}" ${f.path === S.folder ? "selected" : ""}
+      ${count(f.path).length ? "" : "disabled"}>${label(f.path, f.name, f.depth)}</option>`).join("");
+}
+
+function stepFolder(d) {
+  if (!S.folders.length) return;
+  const pool = S.rounds[S.round].pool;
+  const opts = ["", ...S.folders.map(f => f.path)].filter(f => !f || pool.some(id => inFolder(id, f)));
+  const i = opts.indexOf(S.folder);
+  S.folder = opts[(i + d + opts.length) % opts.length];
+  rebuild(true);
+  flashFolder(S.folder ? folderLabel(S.folder) : "All folders", `${S.list.length} photos`);
+}
+
+function flashFolder(title, sub) {
+  const c = $("folderCard");
+  c.innerHTML = title + (sub ? `<small>${sub}</small>` : "");
+  c.classList.add("show");
+  clearTimeout(flashFolder.t);
+  flashFolder.t = setTimeout(() => c.classList.remove("show"), 1300);
+}
+
+function loadRound(resetIdx) {
+  const rd = S.rounds[S.round];
+  S.marks = new Map();
+  rd.keep.forEach(id => S.marks.set(id, "keep"));
+  rd.maybe.forEach(id => S.marks.set(id, "maybe"));
+  S.prevMaybe = new Set(S.round > 0 ? S.rounds[S.round - 1].maybe : []);
+  $("roundSel").innerHTML = S.rounds.map((r, i) =>
+    `<option value="${i}" ${i === S.round ? "selected" : ""}>Round ${i + 1} · ${r.pool.length} photos</option>`).join("");
+  rebuild(resetIdx);
+}
+
+function rebuild(resetIdx) {
+  const cur = S.list[S.idx];
+  const f = FILTERS[S.filter];
+  S.list = S.rounds[S.round].pool.filter(id => inFolder(id, S.folder) && f.test(S.marks.get(id)));
+  if (resetIdx || cur === undefined) S.idx = 0;
+  else { const i = S.list.indexOf(cur); S.idx = i >= 0 ? i : Math.min(S.idx, Math.max(0, S.list.length - 1)); }
+  $("filterSel").innerHTML = FILTERS.map((x, i) =>
+    `<option value="${i}" ${i === S.filter ? "selected" : ""}>Show: ${x.label}</option>`).join("");
+  renderFolderSel();
+  if (S.view === "grid") renderGrid();
+  render();
+}
+
+function render() {
+  const has = S.list.length > 0;
+  $("single").style.display = S.view === "single" && has ? "flex" : "none";
+  $("grid").style.display = S.view === "grid" && has ? "grid" : "none";
+  $("empty").style.display = has ? "none" : "flex";
+  $("empty").textContent = S.rounds[S.round].pool.length ? "Nothing matches this filter. Press f." : "This round is empty.";
+  $("viewSel").value = S.view;
+
+  const last = S.round === S.rounds.length - 1;
+  $("banner").style.display = last ? "none" : "block";
+  $("banner").textContent = `Viewing round ${S.round + 1} of ${S.rounds.length}. Marks here change what later rounds include.`;
+
+  const pool = S.rounds[S.round].pool.filter(id => inFolder(id, S.folder));
+  const nk = pool.filter(id => S.marks.get(id) === "keep").length;
+  const nm = pool.filter(id => S.marks.get(id) === "maybe").length;
+  const pos = has ? `<b>${S.idx + 1}</b> / ${S.list.length}` : "0 / 0";
+  const curFolder = has ? S.photos[S.list[S.idx]].folder : "";
+  $("status").innerHTML = `<span>Round <b>${S.round + 1}</b></span>` +
+    (curFolder ? `<span class="folder">${folderLabel(curFolder)}</span>` : "") + `<span>${pos}</span>` +
+    `<span class="k">${nk} keep</span><span class="m">${nm} maybe</span>` +
+    `<span>${pool.length - nk - nm} unmarked</span>`;
+
+  if (!has) { $("tag").className = ""; $("wasMaybe").style.display = "none"; return; }
+  const id = S.list[S.idx];
+  const m = S.marks.get(id);
+  if (S.view === "single") {
+    const src = `/img/${id}?size=large`;
+    if ($("photo").getAttribute("src") !== src) $("photo").src = src;
+    $("tag").className = m || "";
+    $("tag").textContent = m ? m.toUpperCase() : "";
+    $("wasMaybe").style.display = S.prevMaybe.has(id) ? "block" : "none";
+    const fo = S.photos[id].folder;
+    if (S.folders.length && fo !== S.lastFolder) {
+      const n = S.list.filter(x => S.photos[x].folder === fo).length;
+      if (S.lastFolder !== null) flashFolder(folderLabel(fo), `${n} photos`);
+      S.lastFolder = fo;
+    }
+    [1, 2, -1].forEach(d => { const n = S.list[S.idx + d]; if (n !== undefined) new Image().src = `/img/${n}?size=large`; });
+  } else {
+    $("tag").className = ""; $("wasMaybe").style.display = "none";
+    document.querySelectorAll(".cell.cur").forEach(c => c.classList.remove("cur"));
+    const cell = document.querySelector(`.cell[data-i="${S.idx}"]`);
+    if (cell) { cell.classList.add("cur"); cell.scrollIntoView({ block:"nearest" }); }
+  }
+}
+
+function cellHTML(id, i) {
+  const m = S.marks.get(id);
+  return `<div class="cell" data-i="${i}" data-id="${id}"><img loading="lazy" src="/img/${id}?size=thumb" alt="">` +
+    (m ? `<span class="t ${m}">${m.toUpperCase()}</span>` : "") +
+    (S.prevMaybe.has(id) ? `<span class="dot" title="was maybe"></span>` : "") + `</div>`;
+}
+function renderGrid() {
+  let prev = null;
+  $("grid").innerHTML = S.list.map((id, i) => {
+    const fo = S.photos[id].folder;
+    let head = "";
+    if (S.folders.length && fo !== prev) {
+      const n = S.list.filter(x => S.photos[x].folder === fo).length;
+      head = `<div class="ghead">${folderLabel(fo) || "(top level)"}<span>${n}</span></div>`;
+      prev = fo;
+    }
+    return head + cellHTML(id, i);
+  }).join("");
+  $("grid").querySelectorAll(".cell").forEach(c => c.onclick = () => { S.idx = +c.dataset.i; setView("single"); });
+}
+function refreshCell(i) {
+  const old = document.querySelector(`.cell[data-i="${i}"]`);
+  if (!old) return;
+  old.outerHTML = cellHTML(S.list[i], i);
+  const c = document.querySelector(`.cell[data-i="${i}"]`);
+  c.onclick = () => { S.idx = i; setView("single"); };
+}
+
+function mark(kind) {
+  if (!S.list.length) return;
+  const id = S.list[S.idx];
+  const next = S.marks.get(id) === kind ? null : kind;
+  if (next) S.marks.set(id, next); else S.marks.delete(id);
+  const rd = S.rounds[S.round];
+  rd.keep = rd.keep.filter(x => x !== id); rd.maybe = rd.maybe.filter(x => x !== id);
+  if (next) rd[next].push(id);
+  if (S.view === "grid") refreshCell(S.idx);
+  renderFolderSel();
+  render();
+  api("/api/mark", { round:S.round, id, mark:next })
+    .then(() => { if (S.round < S.rounds.length - 1) reload(S.round); })
+    .catch(e => toast("Couldn't save: " + e.message));
+}
+
+async function reload(round) { applyKeepIdx(await api("/api/state"), round); }
+function applyKeepIdx(st, round) { const i = S.idx; applyState(st, round); S.idx = Math.min(i, Math.max(0, S.list.length - 1)); render(); }
+
+function move(d) { if (!S.list.length) return; S.idx = Math.max(0, Math.min(S.list.length - 1, S.idx + d)); render(); }
+function gridCols() { const g = $("grid"); return Math.max(1, Math.floor((g.clientWidth - 32 + 10) / (220 + 10))); }
+function setView(v) { S.view = v; if (v === "grid") renderGrid(); render(); }
+
+function toast(msg, ms = 3500) {
+  $("toast").textContent = msg; $("toast").style.display = "block";
+  clearTimeout(toast.t); toast.t = setTimeout(() => $("toast").style.display = "none", ms);
+}
+function ask(title, body, buttons) {
+  $("cTitle").textContent = title; $("cBody").textContent = body;
+  $("cButtons").innerHTML = "";
+  buttons.forEach(([label, fn, primary]) => {
+    const b = document.createElement("button"); b.textContent = label; if (primary) b.className = "primary";
+    b.onclick = () => { closeOverlays(); fn && fn(); };
+    $("cButtons").appendChild(b);
+  });
+  $("confirmBox").classList.add("open");
+}
+function closeOverlays() { document.querySelectorAll(".overlay").forEach(o => o.classList.remove("open")); }
+
+function nextRound() {
+  const last = S.rounds.length - 1;
+  const rd = S.rounds[last];
+  const n = rd.keep.length + rd.maybe.length;
+  if (!n) return toast(`Mark some photos in round ${last + 1} first.`);
+  ask(`Start round ${last + 2}?`,
+    `It will show the ${n} photos you marked in round ${last + 1} across all folders (${rd.keep.length} keep, ${rd.maybe.length} maybe), all unmarked. Round ${last + 1} stays saved.`,
+    [["Cancel"], ["Start round " + (last + 2), async () => {
+      try { const r = await api("/api/round/new", {}); S.filter = 0; applyState(r.state); toast(`Round ${last + 2}: ${n} photos`); }
+      catch (e) { toast(e.message); }
+    }, true]]);
+}
+
+function doExport() {
+  const rd = S.rounds[S.round];
+  const doIt = async inc => {
+    try { const r = await api("/api/export", { round:S.round, includeMaybe:inc }); toast(`Copied ${r.copied} photos to ${r.dest}`, 6000); }
+    catch (e) { toast(e.message); }
+  };
+  ask(`Export round ${S.round + 1}`,
+    `Copies this round's chosen photos from all folders into one new folder under selected/, with folder names at the front of each file name. Your originals aren't touched.`,
+    [["Cancel"], [`Keep + Maybe (${rd.keep.length + rd.maybe.length})`, () => doIt(true)], [`Keep only (${rd.keep.length})`, () => doIt(false), true]]);
+}
+
+// top bar auto-hide
+let barTimer;
+function showBar() { $("bar").classList.remove("hidden"); clearTimeout(barTimer); barTimer = setTimeout(() => $("bar").classList.add("hidden"), 2500); }
+document.addEventListener("mousemove", showBar);
+
+$("roundSel").onchange = e => { S.round = +e.target.value; S.filter = 0; loadRound(true); };
+$("folderSel").onchange = e => { S.folder = e.target.value; rebuild(true); e.target.blur(); };
+$("filterSel").onchange = e => { S.filter = +e.target.value; rebuild(true); e.target.blur(); };
+$("viewSel").onchange = e => { setView(e.target.value); e.target.blur(); };
+$("nextBtn").onclick = nextRound;
+$("exportBtn").onclick = doExport;
+$("helpBtn").onclick = () => $("help").classList.add("open");
+$("single").onclick = e => move(e.clientX < window.innerWidth * 0.3 ? -1 : 1);
+
+document.addEventListener("keydown", e => {
+  if (e.metaKey || e.ctrlKey || e.altKey) return;
+  if (document.querySelector(".overlay.open")) { if (e.key === "Escape") closeOverlays(); return; }
+  if (document.activeElement && document.activeElement.tagName === "SELECT") document.activeElement.blur();
+  const grid = S.view === "grid";
+  switch (e.key) {
+    case "ArrowRight": case " ": e.preventDefault(); move(1); break;
+    case "ArrowLeft": e.preventDefault(); move(-1); break;
+    case "ArrowUp": e.preventDefault(); grid ? move(-gridCols()) : mark("keep"); break;
+    case "ArrowDown": e.preventDefault(); grid ? move(gridCols()) : mark("maybe"); break;
+    case "k": case "K": mark("keep"); break;
+    case "m": case "M": mark("maybe"); break;
+    case "g": case "G": setView(grid ? "single" : "grid"); break;
+    case "Enter": if (grid) setView("single"); break;
+    case "f": case "F": S.filter = (S.filter + 1) % FILTERS.length; rebuild(true); break;
+    case "]": stepFolder(1); break;
+    case "[": stepFolder(-1); break;
+    case "Home": S.idx = 0; render(); break;
+    case "End": S.idx = Math.max(0, S.list.length - 1); render(); break;
+    case "?": $("help").classList.add("open"); break;
+    case "Escape": if (grid) setView("single"); break;
+  }
+});
+
+api("/api/state").then(st => { applyState(st); showBar(); })
+  .catch(e => { $("empty").style.display = "flex"; $("empty").textContent = "Couldn't load: " + e.message; });
+</script>
+</body>
+</html>

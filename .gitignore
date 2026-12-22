@@ -221,3 +221,9 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# photo-select: personal photos, exports, and app state stay local
+photos/
+selected/
+.photo-select/
+.DS_Store
