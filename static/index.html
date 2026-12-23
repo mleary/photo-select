@@ -112,15 +112,15 @@
   <table>
     <tr><td><kbd>→</kbd> <kbd>space</kbd></td><td>next photo</td></tr>
     <tr><td><kbd>←</kbd></td><td>previous photo</td></tr>
-    <tr><td><kbd>k</kbd> or <kbd>↑</kbd></td><td>Keep (again to clear)</td></tr>
-    <tr><td><kbd>m</kbd> or <kbd>↓</kbd></td><td>Maybe (again to clear)</td></tr>
-    <tr><td><kbd>g</kbd></td><td>grid ↔ single photo</td></tr>
+    <tr><td><kbd>k</kbd> or <kbd>↑</kbd></td><td>Keep (↑ moves in grid)</td></tr>
+    <tr><td><kbd>m</kbd> or <kbd>↓</kbd></td><td>Maybe (↓ moves in grid)</td></tr>
+    <tr><td><kbd>g</kbd></td><td>toggle grid · Enter or Esc returns to photo</td></tr>
     <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>previous / next folder</td></tr>
     <tr><td><kbd>f</kbd></td><td>show: all → marked → keep → maybe</td></tr>
     <tr><td><kbd>Home</kbd> <kbd>End</kbd></td><td>first / last</td></tr>
     <tr><td><kbd>?</kbd> <kbd>esc</kbd></td><td>this help / close</td></tr>
   </table>
-  <p style="margin-top:14px">No mark = skip. A new round shows the previous round's Keeps and Maybes, unmarked.
+  <p style="margin-top:14px">Repeat a mark to clear it. No mark = skip. A new round shows the previous round's Keeps and Maybes, unmarked.
     Tip: Ctrl+Cmd+F for full screen.</p>
   <div class="row"><button onclick="closeOverlays()">Close</button></div>
 </div></div>
@@ -133,192 +133,244 @@ const FILTERS = [
   { key:"keep", label:"Keep", test:m => m === "keep" },
   { key:"maybe", label:"Maybe", test:m => m === "maybe" },
 ];
-const S = { photos:[], rounds:[], round:0, marks:new Map(), list:[], idx:0, view:"single", filter:0, photosDir:"",
-  folders:[], folder:"", lastFolder:null };
-const inFolder = (id, f) => !f || S.photos[id].folder === f || S.photos[id].folder.startsWith(f + "/");
+const state = {
+  photos: [], rounds: [], round: 0, session: "",
+  list: [], idx: 0, view: "single", filter: 0,
+  folders: [], folder: "", lastFolder: null
+};
+const currentRound = () => state.rounds[state.round];
+const imageUrl = (id, size) => `/img/${id}?size=${size}&v=${state.session}`;
+const inFolder = (id, f) => !f || state.photos[id].folder === f || state.photos[id].folder.startsWith(f + "/");
 const folderLabel = f => f ? f.split("/").join(" / ") : "";
+// Folder names are filesystem text, even when used in an HTML template.
+function escapeText(text) {
+  const span = document.createElement("span");
+  span.textContent = text;
+  return span.innerHTML;
+}
 const $ = id => document.getElementById(id);
 
 async function api(path, body) {
   const res = await fetch(path, body === undefined ? {} :
-    { method:"POST", headers:{ "Content-Type":"application/json" }, body:JSON.stringify(body) });
+    {
+      method: "POST",
+      headers: {"Content-Type": "application/json", "X-Photo-Session": state.session},
+      body: JSON.stringify(body)
+    });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "Request failed");
   return data;
 }
 
 function applyState(st, round) {
-  S.photos = st.photos; S.rounds = st.rounds; S.photosDir = st.photosDir;
+  if (state.session && state.session !== st.session) {
+    throw new Error("Server restarted. Reload the page.");
+  }
+  state.session = st.session;
+  state.photos = st.photos;
+  state.rounds = st.rounds.map(({pool, keep, maybe}) => {
+    const marks = new Map();
+    keep.forEach(id => marks.set(id, "keep"));
+    maybe.forEach(id => marks.set(id, "maybe"));
+    return {pool, marks};
+  });
   buildFolders();
-  S.round = round ?? S.rounds.length - 1;
+  state.round = round ?? state.rounds.length - 1;
   loadRound(true);
 }
 
 // every folder (and parent folder) that holds photos, in scan order
 function buildFolders() {
-  const seen = new Set(); S.folders = [];
-  S.photos.forEach(p => {
+  const seen = new Set(); state.folders = [];
+  state.photos.forEach(p => {
     const parts = p.folder ? p.folder.split("/") : [];
     parts.forEach((name, i) => {
       const path = parts.slice(0, i + 1).join("/");
-      if (!seen.has(path)) { seen.add(path); S.folders.push({ path, name, depth:i }); }
+      if (!seen.has(path)) { seen.add(path); state.folders.push({ path, name, depth:i }); }
     });
   });
-  if (S.folder && !seen.has(S.folder)) S.folder = "";
+  if (state.folder && !seen.has(state.folder)) state.folder = "";
 }
 
 function renderFolderSel() {
-  const pool = S.rounds[S.round].pool;
-  const count = f => pool.filter(id => inFolder(id, f));
-  const label = (f, name, depth) => {
-    const ids = count(f), k = ids.filter(id => S.marks.get(id) === "keep").length,
-          m = ids.filter(id => S.marks.get(id) === "maybe").length;
-    return `${"\u00a0\u00a0\u00a0".repeat(depth)}${name} · ${ids.length}` + (k || m ? ` (${k} keep, ${m} maybe)` : "");
-  };
-  $("folderSel").style.display = S.folders.length ? "" : "none";
-  $("folderSel").innerHTML = `<option value="">${label("", "All folders", 0)}</option>` +
-    S.folders.map(f => `<option value="${f.path.replace(/"/g, "&quot;")}" ${f.path === S.folder ? "selected" : ""}
-      ${count(f.path).length ? "" : "disabled"}>${label(f.path, f.name, f.depth)}</option>`).join("");
+  const pool = currentRound().pool;
+  const menu = $("folderSel");
+  menu.hidden = !state.folders.length;
+  menu.replaceChildren();
+  const folders = [{path:"", name:"All folders", depth:0}, ...state.folders];
+  for (const {path, name, depth} of folders) {
+    const ids = pool.filter(id => inFolder(id, path));
+    const {keep, maybe} = counts(currentRound(), ids);
+    const totals = keep || maybe ? ` (${keep} keep, ${maybe} maybe)` : "";
+    const label = "  ".repeat(depth) + name + ` · ${ids.length}` + totals;
+    const option = new Option(label, path, false, path === state.folder);
+    option.disabled = !ids.length;
+    menu.add(option);
+  }
+}
+
+function counts(round, ids = round.pool) {
+  const result = {keep: 0, maybe: 0};
+  for (const id of ids) {
+    const mark = round.marks.get(id);
+    if (mark) result[mark]++;
+  }
+  return result;
 }
 
 function stepFolder(d) {
-  if (!S.folders.length) return;
-  const pool = S.rounds[S.round].pool;
-  const opts = ["", ...S.folders.map(f => f.path)].filter(f => !f || pool.some(id => inFolder(id, f)));
-  const i = opts.indexOf(S.folder);
-  S.folder = opts[(i + d + opts.length) % opts.length];
+  if (!state.folders.length) return;
+  const pool = currentRound().pool;
+  const opts = ["", ...state.folders.map(f => f.path)].filter(f => !f || pool.some(id => inFolder(id, f)));
+  const i = opts.indexOf(state.folder);
+  state.folder = opts[(i + d + opts.length) % opts.length];
   rebuild(true);
-  flashFolder(S.folder ? folderLabel(S.folder) : "All folders", `${S.list.length} photos`);
+  flashFolder(state.folder ? folderLabel(state.folder) : "All folders", `${state.list.length} photos`);
 }
 
 function flashFolder(title, sub) {
   const c = $("folderCard");
-  c.innerHTML = title + (sub ? `<small>${sub}</small>` : "");
+  c.textContent = title;
+  const detail = document.createElement("small");
+  detail.textContent = sub;
+  c.append(detail);
   c.classList.add("show");
   clearTimeout(flashFolder.t);
   flashFolder.t = setTimeout(() => c.classList.remove("show"), 1300);
 }
 
 function loadRound(resetIdx) {
-  const rd = S.rounds[S.round];
-  S.marks = new Map();
-  rd.keep.forEach(id => S.marks.set(id, "keep"));
-  rd.maybe.forEach(id => S.marks.set(id, "maybe"));
-  S.prevMaybe = new Set(S.round > 0 ? S.rounds[S.round - 1].maybe : []);
-  $("roundSel").innerHTML = S.rounds.map((r, i) =>
-    `<option value="${i}" ${i === S.round ? "selected" : ""}>Round ${i + 1} · ${r.pool.length} photos</option>`).join("");
+  const previous = state.rounds[state.round - 1];
+  state.prevMaybe = new Set(previous?.pool.filter(id => previous.marks.get(id) === "maybe"));
+  $("roundSel").innerHTML = state.rounds.map((r, i) =>
+    `<option value="${i}" ${i === state.round ? "selected" : ""}>Round ${i + 1} · ${r.pool.length} photos</option>`).join("");
   rebuild(resetIdx);
 }
 
 function rebuild(resetIdx) {
-  const cur = S.list[S.idx];
-  const f = FILTERS[S.filter];
-  S.list = S.rounds[S.round].pool.filter(id => inFolder(id, S.folder) && f.test(S.marks.get(id)));
-  if (resetIdx || cur === undefined) S.idx = 0;
-  else { const i = S.list.indexOf(cur); S.idx = i >= 0 ? i : Math.min(S.idx, Math.max(0, S.list.length - 1)); }
+  const cur = state.list[state.idx];
+  const f = FILTERS[state.filter];
+  state.list = currentRound().pool.filter(id => inFolder(id, state.folder) && f.test(currentRound().marks.get(id)));
+  if (resetIdx || cur === undefined) state.idx = 0;
+  else { const i = state.list.indexOf(cur); state.idx = i >= 0 ? i : Math.min(state.idx, Math.max(0, state.list.length - 1)); }
   $("filterSel").innerHTML = FILTERS.map((x, i) =>
-    `<option value="${i}" ${i === S.filter ? "selected" : ""}>Show: ${x.label}</option>`).join("");
+    `<option value="${i}" ${i === state.filter ? "selected" : ""}>Show: ${x.label}</option>`).join("");
   renderFolderSel();
-  if (S.view === "grid") renderGrid();
+  if (state.view === "grid") renderGrid();
   render();
 }
 
 function render() {
-  const has = S.list.length > 0;
-  $("single").style.display = S.view === "single" && has ? "flex" : "none";
-  $("grid").style.display = S.view === "grid" && has ? "grid" : "none";
+  const has = state.list.length > 0;
+  $("single").style.display = state.view === "single" && has ? "flex" : "none";
+  $("grid").style.display = state.view === "grid" && has ? "grid" : "none";
   $("empty").style.display = has ? "none" : "flex";
-  $("empty").textContent = S.rounds[S.round].pool.length ? "Nothing matches this filter. Press f." : "This round is empty.";
-  $("viewSel").value = S.view;
+  $("empty").textContent = currentRound().pool.length ? "Nothing matches this filter. Press f." : "This round is empty.";
+  $("viewSel").value = state.view;
 
-  const last = S.round === S.rounds.length - 1;
+  const last = state.round === state.rounds.length - 1;
   $("banner").style.display = last ? "none" : "block";
-  $("banner").textContent = `Viewing round ${S.round + 1} of ${S.rounds.length}. Marks here change what later rounds include.`;
+  $("banner").textContent = `Viewing round ${state.round + 1} of ${state.rounds.length}. Marks here change what later rounds include.`;
 
-  const pool = S.rounds[S.round].pool.filter(id => inFolder(id, S.folder));
-  const nk = pool.filter(id => S.marks.get(id) === "keep").length;
-  const nm = pool.filter(id => S.marks.get(id) === "maybe").length;
-  const pos = has ? `<b>${S.idx + 1}</b> / ${S.list.length}` : "0 / 0";
-  const curFolder = has ? S.photos[S.list[S.idx]].folder : "";
-  $("status").innerHTML = `<span>Round <b>${S.round + 1}</b></span>` +
-    (curFolder ? `<span class="folder">${folderLabel(curFolder)}</span>` : "") + `<span>${pos}</span>` +
-    `<span class="k">${nk} keep</span><span class="m">${nm} maybe</span>` +
-    `<span>${pool.length - nk - nm} unmarked</span>`;
+  const pool = currentRound().pool.filter(id => inFolder(id, state.folder));
+  const {keep, maybe} = counts(currentRound(), pool);
+  const pos = has ? `<b>${state.idx + 1}</b> / ${state.list.length}` : "0 / 0";
+  const curFolder = has ? state.photos[state.list[state.idx]].folder : "";
+  $("status").innerHTML = `<span>Round <b>${state.round + 1}</b></span>` +
+    (curFolder ? `<span class="folder">${escapeText(folderLabel(curFolder))}</span>` : "") + `<span>${pos}</span>` +
+    `<span class="k">${keep} keep</span><span class="m">${maybe} maybe</span>` +
+    `<span>${pool.length - keep - maybe} unmarked</span>`;
 
   if (!has) { $("tag").className = ""; $("wasMaybe").style.display = "none"; return; }
-  const id = S.list[S.idx];
-  const m = S.marks.get(id);
-  if (S.view === "single") {
-    const src = `/img/${id}?size=large`;
+  const id = state.list[state.idx];
+  const m = currentRound().marks.get(id);
+  if (state.view === "single") {
+    const src = imageUrl(id, "large");
     if ($("photo").getAttribute("src") !== src) $("photo").src = src;
     $("tag").className = m || "";
     $("tag").textContent = m ? m.toUpperCase() : "";
-    $("wasMaybe").style.display = S.prevMaybe.has(id) ? "block" : "none";
-    const fo = S.photos[id].folder;
-    if (S.folders.length && fo !== S.lastFolder) {
-      const n = S.list.filter(x => S.photos[x].folder === fo).length;
-      if (S.lastFolder !== null) flashFolder(folderLabel(fo), `${n} photos`);
-      S.lastFolder = fo;
+    $("wasMaybe").style.display = state.prevMaybe.has(id) ? "block" : "none";
+    const folder = state.photos[id].folder;
+    if (state.folders.length && folder !== state.lastFolder) {
+      const n = state.list.filter(x => state.photos[x].folder === folder).length;
+      if (state.lastFolder !== null) flashFolder(folderLabel(folder), `${n} photos`);
+      state.lastFolder = folder;
     }
-    [1, 2, -1].forEach(d => { const n = S.list[S.idx + d]; if (n !== undefined) new Image().src = `/img/${n}?size=large`; });
+    [1, 2, -1].forEach(d => { const n = state.list[state.idx + d]; if (n !== undefined) new Image().src = imageUrl(n, "large"); });
   } else {
     $("tag").className = ""; $("wasMaybe").style.display = "none";
     document.querySelectorAll(".cell.cur").forEach(c => c.classList.remove("cur"));
-    const cell = document.querySelector(`.cell[data-i="${S.idx}"]`);
+    const cell = document.querySelector(`.cell[data-i="${state.idx}"]`);
     if (cell) { cell.classList.add("cur"); cell.scrollIntoView({ block:"nearest" }); }
   }
 }
 
 function cellHTML(id, i) {
-  const m = S.marks.get(id);
-  return `<div class="cell" data-i="${i}" data-id="${id}"><img loading="lazy" src="/img/${id}?size=thumb" alt="">` +
+  const m = currentRound().marks.get(id);
+  return `<div class="cell" data-i="${i}" data-id="${id}"><img loading="lazy" src="${imageUrl(id, "thumb")}" alt="">` +
     (m ? `<span class="t ${m}">${m.toUpperCase()}</span>` : "") +
-    (S.prevMaybe.has(id) ? `<span class="dot" title="was maybe"></span>` : "") + `</div>`;
+    (state.prevMaybe.has(id) ? `<span class="dot" title="was maybe"></span>` : "") + `</div>`;
 }
 function renderGrid() {
   let prev = null;
-  $("grid").innerHTML = S.list.map((id, i) => {
-    const fo = S.photos[id].folder;
+  $("grid").innerHTML = state.list.map((id, i) => {
+    const folder = state.photos[id].folder;
     let head = "";
-    if (S.folders.length && fo !== prev) {
-      const n = S.list.filter(x => S.photos[x].folder === fo).length;
-      head = `<div class="ghead">${folderLabel(fo) || "(top level)"}<span>${n}</span></div>`;
-      prev = fo;
+    if (state.folders.length && folder !== prev) {
+      const n = state.list.filter(x => state.photos[x].folder === folder).length;
+      head = `<div class="ghead">${escapeText(folderLabel(folder)) || "(top level)"}<span>${n}</span></div>`;
+      prev = folder;
     }
     return head + cellHTML(id, i);
   }).join("");
-  $("grid").querySelectorAll(".cell").forEach(c => c.onclick = () => { S.idx = +c.dataset.i; setView("single"); });
-}
-function refreshCell(i) {
-  const old = document.querySelector(`.cell[data-i="${i}"]`);
-  if (!old) return;
-  old.outerHTML = cellHTML(S.list[i], i);
-  const c = document.querySelector(`.cell[data-i="${i}"]`);
-  c.onclick = () => { S.idx = i; setView("single"); };
 }
 
+$("grid").onclick = event => {
+  const cell = event.target.closest(".cell");
+  if (!cell) return;
+  state.idx = Number(cell.dataset.i);
+  setView("single");
+};
+
+// Capture the photo at keypress time and apply toggles in order, after each save.
+let pending = Promise.resolve();
 function mark(kind) {
-  if (!S.list.length) return;
-  const id = S.list[S.idx];
-  const next = S.marks.get(id) === kind ? null : kind;
-  if (next) S.marks.set(id, next); else S.marks.delete(id);
-  const rd = S.rounds[S.round];
-  rd.keep = rd.keep.filter(x => x !== id); rd.maybe = rd.maybe.filter(x => x !== id);
-  if (next) rd[next].push(id);
-  if (S.view === "grid") refreshCell(S.idx);
-  renderFolderSel();
-  render();
-  api("/api/mark", { round:S.round, id, mark:next })
-    .then(() => { if (S.round < S.rounds.length - 1) reload(S.round); })
-    .catch(e => toast("Couldn't save: " + e.message));
+  if (!state.list.length) return;
+  const id = state.list[state.idx];
+  const round = state.round;
+  pending = pending.then(async () => {
+    const marks = state.rounds[round].marks;
+    const next = marks.get(id) === kind ? null : kind;
+    await api("/api/mark", {round, id, mark: next});
+    if (next) marks.set(id, next);
+    else marks.delete(id);
+
+    if (round < state.rounds.length - 1) {
+      const snapshot = await api("/api/state");
+      const position = state.idx;
+      applyState(snapshot, state.round);
+      state.idx = Math.min(position, Math.max(0, state.list.length - 1));
+      render();
+    } else if (state.filter) {
+      rebuild(false);
+    } else {
+      if (state.view === "grid") {
+        const cell = $("grid").querySelector(`.cell[data-id="${id}"]`);
+        if (cell) cell.outerHTML = cellHTML(id, cell.dataset.i);
+      }
+      renderFolderSel();
+      render();
+    }
+  }).catch(error => toast("Couldn't save or refresh: " + error.message));
 }
 
-async function reload(round) { applyKeepIdx(await api("/api/state"), round); }
-function applyKeepIdx(st, round) { const i = S.idx; applyState(st, round); S.idx = Math.min(i, Math.max(0, S.list.length - 1)); render(); }
-
-function move(d) { if (!S.list.length) return; S.idx = Math.max(0, Math.min(S.list.length - 1, S.idx + d)); render(); }
+function move(delta) {
+  if (!state.list.length) return;
+  state.idx = Math.max(0, Math.min(state.list.length - 1, state.idx + delta));
+  render();
+}
 function gridCols() { const g = $("grid"); return Math.max(1, Math.floor((g.clientWidth - 32 + 10) / (220 + 10))); }
-function setView(v) { S.view = v; if (v === "grid") renderGrid(); render(); }
+function setView(v) { state.view = v; if (v === "grid") renderGrid(); render(); }
 
 function toast(msg, ms = 3500) {
   $("toast").textContent = msg; $("toast").style.display = "block";
@@ -336,28 +388,30 @@ function ask(title, body, buttons) {
 }
 function closeOverlays() { document.querySelectorAll(".overlay").forEach(o => o.classList.remove("open")); }
 
-function nextRound() {
-  const last = S.rounds.length - 1;
-  const rd = S.rounds[last];
-  const n = rd.keep.length + rd.maybe.length;
+async function nextRound() {
+  await pending;
+  const last = state.rounds.length - 1;
+  const {keep, maybe} = counts(state.rounds[last]);
+  const n = keep + maybe;
   if (!n) return toast(`Mark some photos in round ${last + 1} first.`);
   ask(`Start round ${last + 2}?`,
-    `It will show the ${n} photos you marked in round ${last + 1} across all folders (${rd.keep.length} keep, ${rd.maybe.length} maybe), all unmarked. Round ${last + 1} stays saved.`,
+    `It will show the ${n} photos you marked in round ${last + 1} across all folders (${keep} keep, ${maybe} maybe), all unmarked. Round ${last + 1} stays saved.`,
     [["Cancel"], ["Start round " + (last + 2), async () => {
-      try { const r = await api("/api/round/new", {}); S.filter = 0; applyState(r.state); toast(`Round ${last + 2}: ${n} photos`); }
+      try { const r = await api("/api/round/new", {}); state.filter = 0; applyState(r.state); toast(`Round ${last + 2}: ${n} photos`); }
       catch (e) { toast(e.message); }
     }, true]]);
 }
 
-function doExport() {
-  const rd = S.rounds[S.round];
-  const doIt = async inc => {
-    try { const r = await api("/api/export", { round:S.round, includeMaybe:inc }); toast(`Copied ${r.copied} photos to ${r.dest}`, 6000); }
+async function doExport() {
+  await pending;
+  const {keep, maybe} = counts(currentRound());
+  const exportPhotos = async includeMaybe => {
+    try { const r = await api("/api/export", { round:state.round, includeMaybe }); toast(`Copied ${r.copied} photos to ${r.dest}`, 6000); }
     catch (e) { toast(e.message); }
   };
-  ask(`Export round ${S.round + 1}`,
+  ask(`Export round ${state.round + 1}`,
     `Copies this round's chosen photos from all folders into one new folder under selected/, with folder names at the front of each file name. Your originals aren't touched.`,
-    [["Cancel"], [`Keep + Maybe (${rd.keep.length + rd.maybe.length})`, () => doIt(true)], [`Keep only (${rd.keep.length})`, () => doIt(false), true]]);
+    [["Cancel"], [`Keep + Maybe (${keep + maybe})`, () => exportPhotos(true)], [`Keep only (${keep})`, () => exportPhotos(false), true]]);
 }
 
 // top bar auto-hide
@@ -365,9 +419,9 @@ let barTimer;
 function showBar() { $("bar").classList.remove("hidden"); clearTimeout(barTimer); barTimer = setTimeout(() => $("bar").classList.add("hidden"), 2500); }
 document.addEventListener("mousemove", showBar);
 
-$("roundSel").onchange = e => { S.round = +e.target.value; S.filter = 0; loadRound(true); };
-$("folderSel").onchange = e => { S.folder = e.target.value; rebuild(true); e.target.blur(); };
-$("filterSel").onchange = e => { S.filter = +e.target.value; rebuild(true); e.target.blur(); };
+$("roundSel").onchange = e => { state.round = +e.target.value; state.filter = 0; loadRound(true); };
+$("folderSel").onchange = e => { state.folder = e.target.value; rebuild(true); e.target.blur(); };
+$("filterSel").onchange = e => { state.filter = +e.target.value; rebuild(true); e.target.blur(); };
 $("viewSel").onchange = e => { setView(e.target.value); e.target.blur(); };
 $("nextBtn").onclick = nextRound;
 $("exportBtn").onclick = doExport;
@@ -375,10 +429,11 @@ $("helpBtn").onclick = () => $("help").classList.add("open");
 $("single").onclick = e => move(e.clientX < window.innerWidth * 0.3 ? -1 : 1);
 
 document.addEventListener("keydown", e => {
+  if (!state.rounds.length) return;
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (document.querySelector(".overlay.open")) { if (e.key === "Escape") closeOverlays(); return; }
   if (document.activeElement && document.activeElement.tagName === "SELECT") document.activeElement.blur();
-  const grid = S.view === "grid";
+  const grid = state.view === "grid";
   switch (e.key) {
     case "ArrowRight": case " ": e.preventDefault(); move(1); break;
     case "ArrowLeft": e.preventDefault(); move(-1); break;
@@ -388,11 +443,11 @@ document.addEventListener("keydown", e => {
     case "m": case "M": mark("maybe"); break;
     case "g": case "G": setView(grid ? "single" : "grid"); break;
     case "Enter": if (grid) setView("single"); break;
-    case "f": case "F": S.filter = (S.filter + 1) % FILTERS.length; rebuild(true); break;
+    case "f": case "F": state.filter = (state.filter + 1) % FILTERS.length; rebuild(true); break;
     case "]": stepFolder(1); break;
     case "[": stepFolder(-1); break;
-    case "Home": S.idx = 0; render(); break;
-    case "End": S.idx = Math.max(0, S.list.length - 1); render(); break;
+    case "Home": state.idx = 0; render(); break;
+    case "End": state.idx = Math.max(0, state.list.length - 1); render(); break;
     case "?": $("help").classList.add("open"); break;
     case "Escape": if (grid) setView("single"); break;
   }

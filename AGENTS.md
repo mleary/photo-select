@@ -3,7 +3,7 @@
 Guidance for coding agents working in this repo.
 
 ## What this is
-A local, single-user photo culling app. A stdlib Python HTTP server (`app.py`) serves one vanilla-JS page (`static/index.html`). The user reviews photos in rounds, marks Keep/Maybe, and exports copies.
+A local, single-user photo review app. A stdlib Python HTTP server (`app.py`) serves one vanilla-JS page (`static/index.html`). The user reviews photos in rounds, marks Keep/Maybe, and exports copies.
 
 ## Hard rules
 - **Never write to the photos folder** (`photos/` or the `--photos` path). Read only: no renames, moves, metadata/EXIF edits, or sidecar files. All output goes to `.photo-select/` or `selected/`.
@@ -19,8 +19,9 @@ A local, single-user photo culling app. A stdlib Python HTTP server (`app.py`) s
 | `static/index.html` | entire UI (HTML/CSS/JS in one file) |
 | `photos/` | input (git-ignored, read-only) |
 | `selected/` | export output (git-ignored) |
-| `.photo-select/selections.json` | state (git-ignored) |
+| `.photo-select/selections.json` | default state (git-ignored) |
 | `.photo-select/previews/` | cached JPEG previews, disposable (git-ignored) |
+| `.photo-select/<folder-key>/` | separate state and previews for each custom photos path |
 
 ## Data model
 ```json
@@ -34,12 +35,13 @@ A local, single-user photo culling app. A stdlib Python HTTP server (`app.py`) s
 ## API
 | Method | Path | Body | Notes |
 |---|---|---|---|
-| GET | `/api/state` | | `commonRoot`, photos `[{id, rel, folder}]`, rounds `[{pool, keep, maybe}]` as ids |
-| GET | `/img/<id>?size=thumb\|large\|full` | | previews 480px / 2560px, or the original |
+| GET | `/api/state` | | `session`, `commonRoot`, photos `[{id, rel, folder}]`, rounds `[{pool, keep, maybe}]` as ids |
+| GET | `/img/<id>?size=thumb\|large` | | 480px / 2560px, original fallback if conversion fails |
 | POST | `/api/mark` | `{round, id, mark: "keep"\|"maybe"\|null}` | |
 | POST | `/api/round/new` | `{}` | 400 if the last round has no marks |
-| POST | `/api/round/drop` | `{}` | removes the last round (not exposed in UI yet) |
 | POST | `/api/export` | `{round, includeMaybe}` | returns `{copied, dest}` |
+
+Send the `session` from `/api/state` in the `X-Photo-Session` header on every JSON POST. The UI also passes it as `v` on image requests. Reload after a 409.
 
 Ids are scan-order indexes and only valid for one server run; persist relative paths, not ids.
 
@@ -51,11 +53,10 @@ Ids are scan-order indexes and only valid for one server run; persist relative p
 - Keyboard first. Keys: `→`/space next, `←` prev, `k`/`↑` keep, `m`/`↓` maybe (toggle), `[` `]` folder, `g` grid, `f` filter, `?` help. Keep `README.md` and the in-app help in sync when keys change.
 
 ## Testing
-No test suite yet. To check changes:
+Run `python3 -m unittest discover -s tests` for project tests. For manual checks:
 1. Create sample images in a scratch folder outside the repo (e.g. with Pillow) in a couple of subfolders.
 2. Run `python3 app.py --photos <scratch> --no-browser --port 8790`.
 3. Exercise the API with curl (mark, new round, export) and confirm source file checksums are unchanged.
 4. For UI changes, load the page (e.g. headless Playwright), press keys, check for console errors and take a screenshot.
 
-## Roadmap ideas (not built)
-Separate votes per person, phone as remote, ordering the final set.
+
